@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>IG Grid — 4:5 • 3×3 Placeholders</title>
+<style>
+:root { --gap:6px; --tile-radius:0px; --tile-aspect:4/5; --bg:#fff; --fg:#111; }
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial}
+.app{max-width:980px;margin:0 auto;padding:16px}
+.topbar{display:flex;justify-content:flex-end;margin-bottom:12px}
+button{appearance:none;border:0;padding:10px 14px;border-radius:4px;background:#111;color:#fff;font-weight:600;cursor:pointer}
+button:hover{filter:brightness(1.08)}
+.grid{
+  display:grid;
+  grid-template-columns:repeat(3, minmax(0,1fr)); /* Always 3 columns for that IG look */
+  gap:var(--gap)
+}
+.tile{
+  position:relative;width:100%;aspect-ratio:var(--tile-aspect);
+  border-radius:var(--tile-radius);overflow:hidden;background:#f2f2f2;outline:none
+}
+.tile img{width:100%;height:100%;object-fit:cover;display:block;user-select:none;-webkit-user-drag:none}
+.tile.draggable{cursor:grab}
+.tile.dragging{opacity:.5;cursor:grabbing}
+.placeholder{background:#f0f0f0}
+.uploader{
+  display:flex;align-items:center;justify-content:center;
+  font-size:2rem;color:#666;cursor:pointer;background:#fafafa;border:2px dashed #ddd
+}
+.note{margin-top:10px;color:#666;font-size:12px}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <button id="refreshBtn">Refresh</button>
+  </div>
+  <div id="grid" class="grid" aria-live="polite" aria-busy="false"></div>
+  <div class="note">Drag to rearrange. Click the <b>+</b> tile to upload. Order saves in this browser.</div>
+</div>
+
+<script>
+(function(){
+  const grid = document.getElementById('grid');
+  const refreshBtn = document.getElementById('refreshBtn');
+  const LS_KEY = 'ig_tiles_v3_45_3x3';
+
+  let tiles = [];
+
+  function load(){
+    try { tiles = JSON.parse(localStorage.getItem(LS_KEY)) || []; }
+    catch { tiles = []; }
+
+    // Ensure at least 9 slots (placeholders are { image: '' })
+    if (tiles.length < 9) {
+      while (tiles.length < 9) tiles.push({ image: '' });
+    }
+  }
+  function save(){
+    try { localStorage.setItem(LS_KEY, JSON.stringify(tiles)); } catch {}
+  }
+
+  function render(){
+    grid.setAttribute('aria-busy','true');
+    grid.innerHTML = '';
+
+    // Render images or placeholders
+    tiles.forEach((p, i) => {
+      const t = document.createElement('div');
+      t.className = 'tile' + (p.image ? ' draggable' : ' placeholder');
+      t.draggable = !!p.image; // only images are draggable
+      t.setAttribute('data-index', i);
+
+      if (p.image) {
+        const img = document.createElement('img');
+        img.alt = 'Post image';
+        img.loading = 'lazy';
+        img.src = p.image;
+        t.appendChild(img);
+        attachDnD(t); // only attach DnD for real images
+      }
+
+      grid.appendChild(t);
+    });
+
+    // Upload tile at the end
+    const uploader = document.createElement('div');
+    uploader.className = 'tile uploader';
+    uploader.textContent = '+';
+    uploader.title = 'Upload image';
+    uploader.addEventListener('click', openFilePicker);
+    grid.appendChild(uploader);
+
+    grid.setAttribute('aria-busy','false');
+  }
+
+  // Upload (stored as Data URL so it persists)
+  function openFilePicker(){
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.onchange = e => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = reader.result;
+
+        // Prefer replacing the first placeholder so your grid stays 3×3+
+        const idx = tiles.findIndex(t => !t.image);
+        if (idx >= 0) {
+          tiles[idx] = { image: dataUrl };
+        } else {
+          tiles.unshift({ image: dataUrl }); // no placeholders left; add to front
+        }
+
+        save();
+        render();
+      };
+      reader.readAsDataURL(file);
+    };
+    input.click();
+  }
+
+  // Drag & drop for image tiles
+  let dragging = null;
+  let placeholderEl = null;
+
+  function attachDnD(tile){
+    tile.addEventListener('dragstart', (e) => {
+      dragging = tile;
+      tile.classList.add('dragging');
+
+      // Transparent drag image to avoid layout jump
+      const dt = document.createElement('canvas'); dt.width = dt.height = 0;
+      e.dataTransfer.setDragImage(dt, 0, 0);
+      e.dataTransfer.effectAllowed = 'move';
+
+      // Visual placeholder matches tile aspect
+      placeholderEl = document.createElement('div');
+      placeholderEl.className = 'tile placeholder';
+      placeholderEl.style.aspectRatio = getComputedStyle(tile).aspectRatio || '4 / 5';
+      grid.insertBefore(placeholderEl, tile.nextSibling);
+    });
+
+    tile.addEventListener('dragend', () => {
+      if (placeholderEl) {
+        grid.insertBefore(dragging, placeholderEl);
+        placeholderEl.remove();
+        placeholderEl = null;
+      }
+      tile.classList.remove('dragging');
+      dragging = null;
+      syncFromDOM();
+    });
+  }
+
+  grid.addEventListener('dragover', (e) => {
+    if (!dragging) return;
+    e.preventDefault();
+    const after = getAfterElement(e.clientX, e.clientY);
+    if (after == null) grid.appendChild(placeholderEl);
+    else grid.insertBefore(placeholderEl, after);
+  });
+
+  function getAfterElement(x, y){
+    const els = [...grid.querySelectorAll('.tile:not(.dragging):not(.uploader)')];
+    let closest = null, closestOffset = -Infinity;
+    for (const el of els){
+      const r = el.getBoundingClientRect();
+      const dist = -Math.hypot((r.x + r.width/2) - x, (r.y + r.height/2) - y);
+      if (dist > closestOffset){ closestOffset = dist; closest = el; }
+    }
+    return closest;
+  }
+
+  function syncFromDOM(){
+    // Only reorder the image tiles; placeholders stay where they sit in the DOM order
+    const domTiles = [...grid.querySelectorAll('.tile:not(.uploader)')];
+    const current = tiles.slice();
+    const newOrder = [];
+
+    // Build new array from DOM order:
+    domTiles.forEach(el => {
+      const idx = parseInt(el.getAttribute('data-index'), 10);
+      if (Number.isFinite(idx)) newOrder.push(current[idx]);
+    });
+
+    tiles = newOrder;
+    // Reindex data-index for tiles (skip uploader)
+    [...grid.querySelectorAll('.tile:not(.uploader)')].forEach((el, i) => el.setAttribute('data-index', i));
+    save();
+  }
+
+  // Refresh button simply re-renders
+  refreshBtn.addEventListener('click', render);
+
+  // Init
+  load(); render();
+})();
+</script>
+</body>
+</html>
